@@ -1,0 +1,671 @@
+{
+  "name": "Idea1 Catalog Refresh (UP Bulletin)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "months",
+              "monthsInterval": 1,
+              "triggerAtDayOfMonth": 1,
+              "triggerAtHour": 6
+            }
+          ]
+        }
+      },
+      "id": "d600c48b-fa6c-49a0-a90f-de55f8d5a517",
+      "name": "Monthly schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        100
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "756db4c1-31a8-4961-bee1-74995a23007e",
+      "name": "Run now (test)",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "id": "8cd152a6-b8fd-4347-b125-f0d23ad96fe0",
+      "name": "Called by evaluator",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        500
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Node: Refresh settings (Code). The ONLY place to change the sheet, the email and the Bulletin addresses.\n// The catalog year is worked out from today's date: from July the new year's Bulletin is tried first,\n// and the previous year is the fallback if the new one is not published yet.\nconst now = new Date();\nconst start = now.getMonth() >= 6 ? now.getFullYear() : now.getFullYear() - 1;\nconst years = [start + '-' + (start + 1), (start - 1) + '-' + start];\nconst base = 'https://up.smartcatalogiq.com/en/{YEAR}/bulletin';\nreturn [{ json: {\n  sheet_id: 'PASTE_YOUR_GOOGLE_SHEET_ID_HERE',   // same Google Sheet as the evaluator\n  notify_to: '',            // blank = email every address in the ProgramManagers tab; or type one address\n  years,                    // newest first\n  courses_url: base + '/courses/bus-business-administration/graduate-courses',\n  program_urls: {\n    'MBA': base + '/graduate-school/programs/business-administration/master-of-business-administration-mba',\n    'MSOTM': base + '/graduate-school/programs/business-administration/copy-of-master-of-science-in-operations-and-technology-management',\n    'Nonprofit MBA': base + '/graduate-school/programs/business-administration/mba-in-nonprofit-management'\n  },\n  min_courses: 20,          // safety: fewer courses than this on the page = page not read, nothing is changed\n  run_date: now.toISOString().slice(0, 10)\n} }];\n"
+      },
+      "id": "9ccd84ea-497b-4f9b-bd23-304c28cff2c4",
+      "name": "Refresh settings",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Node: Build page list (Code). One item per Bulletin page to download: the course list and the 3 program pages, for both years.\nconst s = $input.first().json;\nconst out = [];\nfor (const year of s.years) {\n  out.push({ json: { kind: 'courses', program: '', year, url: s.courses_url.replace('{YEAR}', year) } });\n  for (const [program, u] of Object.entries(s.program_urls)) out.push({ json: { kind: 'program', program, year, url: u.replace('{YEAR}', year) } });\n}\nreturn out;\n"
+      },
+      "id": "5bb0d840-c20e-403b-8dc6-1c7602c39ade",
+      "name": "Build page list",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        460,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.url }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "UP-Transfer-Evaluator-CatalogRefresh/1.0 (student hackathon project)"
+            }
+          ]
+        },
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 1500
+            }
+          },
+          "response": {
+            "response": {
+              "neverError": true,
+              "responseFormat": "text",
+              "outputPropertyName": "html"
+            }
+          },
+          "timeout": 30000
+        }
+      },
+      "id": "db26f93b-bfd9-4351-8172-86673cc423f6",
+      "name": "Download Bulletin pages",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        680,
+        300
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $('Refresh settings').first().json.sheet_id }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Catalog",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "id": "787d5579-ec83-4deb-9d2b-5def97a524f2",
+      "name": "Read current Catalog",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        900,
+        300
+      ],
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Node: Build new catalog (Code). Reads the downloaded Bulletin pages, builds the new Catalog rows,\n// compares them with the current Catalog tab and decides what to write. No AI is used here.\nconst s = $('Refresh settings').first().json;\nconst list = $('Build page list').all().map(i => i.json);\nconst pages = $('Download Bulletin pages').all().map((it, i) => {\n  const idx = (it.pairedItem && typeof it.pairedItem.item === 'number') ? it.pairedItem.item : i;\n  const j = it.json || {};\n  const html = typeof j.html === 'string' ? j.html : (typeof j.data === 'string' ? j.data : (typeof j.body === 'string' ? j.body : ''));\n  return { ...list[idx], html };\n});\nconst current = $input.all().map(i => i.json).filter(r => r.up_course_id);\n\nconst decode = t => t.replace(/&nbsp;|&#160;/g, ' ').replace(/&amp;/g, '&').replace(/&quot;/g, '\"').replace(/&#39;|&#x27;|&rsquo;|&lsquo;/g, \"'\")\n  .replace(/&ldquo;|&rdquo;/g, '\"').replace(/&ndash;|&mdash;/g, '-').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#(\\d+);/g, (m, n) => String.fromCharCode(+n));\nconst toLines = html => decode(String(html)\n    .replace(/<(script|style|noscript)[\\s\\S]*?<\\/\\1>/gi, ' ')\n    .replace(/<br\\s*\\/?>/gi, '\\n')\n    .replace(/<\\/(p|div|h\\d|li|tr|td|th|section|article|ul|ol|table|dt|dd)>/gi, '\\n')\n    .replace(/<(h\\d|p|div|li|tr|dt|dd)[^>]*>/gi, '\\n')\n    .replace(/<[^>]+>/g, ''))\n  .split('\\n').map(l => l.replace(/\\s+/g, ' ').trim()).filter(Boolean);\nconst HEAD = /^BUS\\s?(\\d{3})([A-Z](?![a-z]))?\\s*(?:\\/\\s*BUS\\s?\\d{3}[A-Z]?)?\\s*(.*)$/;\nconst code = (n, x) => 'BUS ' + n + (x || '');\nconst norm = v => String(v == null ? '' : v).replace(/\\s+/g, ' ').trim();\n\nfunction parseCourses(html) {\n  const lines = toLines(html), found = {};\n  let cur = null;\n  const close = () => {\n    if (!cur) return;\n    const body = [];\n    let credits = '';\n    for (let k = 0; k < cur.lines.length; k++) {\n      const l = cur.lines[k];\n      if (/^credits?:?$/i.test(l)) { const nx = cur.lines[k + 1] || ''; if (/^\\d/.test(nx)) { credits = nx.match(/^[\\d.]+(\\s*-\\s*[\\d.]+)?/)[0]; k++; } continue; }\n      const m = l.match(/^credits?:?\\s*([\\d.]+(\\s*-\\s*[\\d.]+)?)$/i); if (m) { credits = m[1]; continue; }\n      if (/^[\\d.]+(\\s*-\\s*[\\d.]+)?$/.test(l)) { if (!credits) credits = l; continue; }\n      if (/^(prerequisites?|corequisites?|restrictions?|cross-listed|offered|in this section|up one level|print|back to top)\\b/i.test(l)) break;\n      body.push(l);\n    }\n    const desc = body.join(' ').trim();\n    const old = found[cur.id];\n    if (!old || desc.length > old.description.length) found[cur.id] = { up_course_id: cur.id, title: cur.title, credits: credits || (old && old.credits) || '', description: desc };\n    cur = null;\n  };\n  for (const l of lines) {\n    const m = l.match(HEAD);\n    if (m && m[3] && /^[A-Z&(]/.test(m[3]) && l.length < 140) { close(); cur = { id: code(m[1], m[2]), title: m[3].trim(), lines: [] }; continue; }\n    if (cur) { if (cur.lines.length < 60) cur.lines.push(l); }\n  }\n  close();\n  return found;\n}\nfunction parseProgramCodes(html) {\n  const set = new Set();\n  const txt = toLines(html).join('\\n');\n  const re = /BUS\\s?(\\d{3})([A-Z](?![a-z]))?/g; let m;\n  while ((m = re.exec(txt))) if (+m[1] >= 500) set.add(code(m[1], m[2]));\n  return set;\n}\n\nconst warnings = [];\n// 1. Course list: newest year that has enough courses.\nlet year = '', courses = {};\nfor (const y of s.years) {\n  const p = pages.find(x => x.kind === 'courses' && x.year === y);\n  const c = p ? parseCourses(p.html) : {};\n  const ok = Object.values(c).filter(x => x.description).length;\n  if (ok >= s.min_courses) { year = y; courses = c; break; }\n  warnings.push('Course list ' + y + ': only ' + ok + ' courses read' + (p && p.html ? '' : ' (page not downloaded)'));\n}\nconst programs = Object.keys(s.program_urls);\nconst curIn = (r, p) => String(r.programs || '').split(/[;,]/).map(x => x.trim().toLowerCase()).includes(p.toLowerCase());\n\nlet status = 'OK', reason = '';\nif (!year) { status = 'SKIPPED'; reason = 'The Bulletin course list could not be read (site down or page layout changed). The Catalog tab was NOT changed.'; }\n\n// 2. Program pages: newest year with at least 3 course codes; otherwise keep what the Catalog tab says today.\nconst members = {};\nconst progSource = {};\nfor (const P of programs) {\n  let set = null;\n  for (const y of s.years) {\n    const p = pages.find(x => x.kind === 'program' && x.program === P && x.year === y);\n    const c = p ? parseProgramCodes(p.html) : new Set();\n    if (c.size >= 3) { set = c; progSource[P] = y; break; }\n  }\n  if (!set) {\n    set = new Set(current.filter(r => curIn(r, P)).map(r => norm(r.up_course_id)));\n    progSource[P] = 'kept from current Catalog tab';\n    warnings.push(P + ': program page not found for ' + s.years.join(' or ') + '; kept the current course list (' + set.size + ' courses). Check the address in Refresh settings.');\n  }\n  members[P] = set;\n}\n\n// 3. New catalog rows.\nconst newRows = {};\nif (status === 'OK') {\n  const all = new Set(); programs.forEach(P => members[P].forEach(c => all.add(c)));\n  for (const id of all) {\n    const progs = programs.filter(P => members[P].has(id)).join('; ');\n    const c = courses[id];\n    const old = current.find(r => norm(r.up_course_id) === id);\n    if (c && c.description) {\n      newRows[id] = { up_course_id: id, title: c.title, credits: c.credits || (old ? old.credits : 3), level: 'graduate', programs: progs, description: c.description,\n        source_note: 'UP Bulletin ' + year + ' (auto refresh ' + s.run_date + '): ' + s.courses_url.replace('{YEAR}', year) };\n    } else if (old) {\n      newRows[id] = { ...old, up_course_id: id, programs: progs };\n      warnings.push(id + ' is listed in a program page but has no description in the ' + year + ' course list; kept the current row.');\n    } else {\n      warnings.push(id + ' is listed in a program page but has no description in the ' + year + ' course list; not added.');\n    }\n  }\n  const active = current.filter(r => norm(r.programs)).length;\n  if (Object.keys(newRows).length < Math.max(5, active * 0.5)) {\n    status = 'SKIPPED';\n    reason = 'Only ' + Object.keys(newRows).length + ' courses found for the three programs (the Catalog has ' + active + '). This looks like a reading problem, so the Catalog tab was NOT changed.';\n  }\n}\n\n// 4. Compare with the current Catalog tab.\nconst FIELDS = ['title', 'credits', 'programs', 'description'];\nconst added = [], changed = [], removed = [], rows = [];\nif (status === 'OK') {\n  for (const [id, r] of Object.entries(newRows)) {\n    const old = current.find(x => norm(x.up_course_id) === id);\n    if (!old) { added.push(id); rows.push(r); continue; }\n    const diff = FIELDS.filter(f => norm(old[f]).toLowerCase() !== norm(r[f]).toLowerCase());\n    if (diff.length) { changed.push(id + ' (' + diff.join(', ') + ')'); rows.push(r); }\n  }\n  for (const old of current) {\n    const id = norm(old.up_course_id);\n    if (!newRows[id] && norm(old.programs)) {\n      removed.push(id);\n      rows.push({ ...old, up_course_id: id, programs: '', source_note: 'Removed ' + s.run_date + ': not in the ' + year + ' Bulletin for ' + programs.join(', ') + '. Kept for history; not used for matching.' });\n    }\n  }\n}\nconst changes = added.length + changed.length + removed.length;\nconst lines = [];\nif (status !== 'OK') lines.push('PROBLEM: ' + reason);\nlines.push('Catalog year: ' + (year || 'not found') + '. Program pages: ' + programs.map(P => P + ' ' + progSource[P]).join('; ') + '.');\nif (added.length) lines.push('Added (' + added.length + '): ' + added.join(', '));\nif (changed.length) lines.push('Changed (' + changed.length + '): ' + changed.join('; '));\nif (removed.length) lines.push('Removed from matching (' + removed.length + '): ' + removed.join(', ') + '. If one of these is in the Equivalencies tab, review that row.');\nif (status === 'OK' && !changes) lines.push('No changes: the Catalog tab already matches the Bulletin.');\nif (warnings.length) lines.push('Notes: ' + warnings.join(' | '));\n\nreturn [{ json: {\n  run_date: s.run_date, catalog_year: year || '', status, changes,\n  added: added.length, changed: changed.length, removed: removed.length,\n  courses_in_catalog: Object.keys(newRows).length,\n  details: lines.join('\\n'),\n  rows,\n  subject: status === 'OK'\n    ? 'Catalog refresh ' + s.run_date + ': ' + changes + ' change(s) from the UP Bulletin ' + year\n    : 'Catalog refresh ' + s.run_date + ': could not update, please check'\n} }];\n"
+      },
+      "id": "898c45ec-6b12-4a00-851d-00b1df0fb12f",
+      "name": "Build new catalog",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "69a3389c-c70f-49a3-9145-44a524b46736",
+              "leftValue": "={{ $json.status }}",
+              "rightValue": "OK",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            },
+            {
+              "id": "2a04e36b-5c47-48f0-b47a-c160ddd1ce49",
+              "leftValue": "={{ $json.changes }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "5156d1c7-52dd-46f2-b942-269d3d291e42",
+      "name": "Update needed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1340,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Node: Rows to write (Code). One item per Catalog row that is new, changed or removed.\nreturn $input.first().json.rows.map(r => ({ json: {\n  up_course_id: r.up_course_id, title: r.title, credits: r.credits, level: r.level || 'graduate',\n  programs: r.programs, description: r.description, source_note: r.source_note } }));\n"
+      },
+      "id": "dc24bdb5-f904-462e-b626-ea5cca049c35",
+      "name": "Rows to write",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1560,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $('Refresh settings').first().json.sheet_id }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Catalog",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "up_course_id"
+          ],
+          "schema": []
+        },
+        "options": {}
+      },
+      "id": "63bd2ad0-a88d-4d1f-b451-72a6dbb45ca9",
+      "name": "Update Catalog",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1780,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Node: Refresh summary (Code). Back to one item (the run summary) after the rows are written.\nconst b = $('Build new catalog').first().json;\nconst { rows, ...summary } = b;\nreturn [{ json: summary }];\n"
+      },
+      "id": "842d6a07-cde7-4b5b-9c72-8015ce953947",
+      "name": "Refresh summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2000,
+        200
+      ],
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $('Refresh settings').first().json.sheet_id }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Catalog log",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "run_date": "={{ $json.run_date }}",
+            "catalog_year": "={{ $json.catalog_year }}",
+            "status": "={{ $json.status }}",
+            "courses_in_catalog": "={{ $json.courses_in_catalog }}",
+            "added": "={{ $json.added }}",
+            "changed": "={{ $json.changed }}",
+            "removed": "={{ $json.removed }}",
+            "details": "={{ $json.details }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "run_date",
+              "displayName": "run_date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "catalog_year",
+              "displayName": "catalog_year",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "courses_in_catalog",
+              "displayName": "courses_in_catalog",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "added",
+              "displayName": "added",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "changed",
+              "displayName": "changed",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "removed",
+              "displayName": "removed",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "details",
+              "displayName": "details",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "5c2f8713-3cca-4119-9bc8-9763bade4dfd",
+      "name": "Log refresh",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2220,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "77d924dc-7aee-4ff8-a879-59febe8ae6f4",
+              "leftValue": "={{ $('Build new catalog').first().json.changes > 0 || $('Build new catalog').first().json.status !== 'OK' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "8f26ddc6-a3f4-4344-9354-36876adc68d2",
+      "name": "Tell program manager?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2440,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $('Refresh settings').first().json.sheet_id }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "ProgramManagers",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "id": "77962f88-f2dd-409e-b78c-ec7f692ff92c",
+      "name": "Program managers",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2660,
+        200
+      ],
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Node: Email to (Code). Uses notify_to from Refresh settings, or every email in the ProgramManagers tab.\nconst s = $('Refresh settings').first().json;\nconst b = $('Build new catalog').first().json;\nlet to = String(s.notify_to || '').trim();\nif (!to) {\n  const emails = new Set();\n  for (const it of $input.all()) for (const [k, v] of Object.entries(it.json || {}))\n    if (/mail/i.test(k) && /\\S+@\\S+\\.\\S+/.test(String(v))) emails.add(String(v).trim());\n  to = [...emails].join(',');\n}\nif (!to) throw new Error('No email address: fill notify_to in Refresh settings or add an email column to the ProgramManagers tab.');\nconst body = 'Hello,\\n\\nThe monthly Catalog refresh read the University of Portland Bulletin and compared it with the Catalog tab.\\n\\n'\n  + b.details + '\\n\\n'\n  + (b.status === 'OK' ? 'The Catalog tab is updated. New transfer evaluations use these courses from now on. Please review any changes that affect your program.'\n                        : 'Nothing was changed. The evaluator keeps using the last good catalog.')\n  + '\\n\\nThis email was sent automatically by the Transfer Credit Evaluator (Catalog refresh workflow).';\nreturn [{ json: { to, subject: b.subject, body } }];\n"
+      },
+      "id": "afc47423-4ec2-4760-9d69-cc0c97f589b7",
+      "name": "Email to",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2880,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $json.to }}",
+        "subject": "={{ $json.subject }}",
+        "emailType": "text",
+        "message": "={{ $json.body }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "b23054d3-8ad5-46eb-96ba-65cbe8a4fe5d",
+      "name": "Email change summary",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        3100,
+        200
+      ],
+      "webhookId": "aa0dd15e-d0cf-4e5f-a992-74a844498f8d"
+    },
+    {
+      "parameters": {
+        "width": 760,
+        "height": 340,
+        "content": "## Catalog refresh (no AI, 0 Gemini calls)\nKeeps the **Catalog** tab in step with the UP Bulletin, with no one typing data.\n\n1. Starts on the 1st of each month, from **Run now (test)**, or from the evaluator when the catalog is more than 30 days old.\n2. Downloads the Bulletin graduate BUS course list and the MBA, MSOTM and Nonprofit MBA program pages (tries the newest catalog year first, then the year before).\n3. Compares with the Catalog tab: new, changed and removed courses. Removed courses keep their row with **programs** blank, so they are no longer matched.\n4. Safety: if a page cannot be read, nothing is changed.\n5. Writes a row to **Catalog log** and emails the program managers when something changed or went wrong.\n\nSettings: **Refresh settings** node."
+      },
+      "id": "18046b95-2a4b-4e08-80f6-1371b249c1ba",
+      "name": "Note: what this does",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -300
+      ]
+    }
+  ],
+  "connections": {
+    "Monthly schedule": {
+      "main": [
+        [
+          {
+            "node": "Refresh settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run now (test)": {
+      "main": [
+        [
+          {
+            "node": "Refresh settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Called by evaluator": {
+      "main": [
+        [
+          {
+            "node": "Refresh settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Refresh settings": {
+      "main": [
+        [
+          {
+            "node": "Build page list",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build page list": {
+      "main": [
+        [
+          {
+            "node": "Download Bulletin pages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download Bulletin pages": {
+      "main": [
+        [
+          {
+            "node": "Read current Catalog",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read current Catalog": {
+      "main": [
+        [
+          {
+            "node": "Build new catalog",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build new catalog": {
+      "main": [
+        [
+          {
+            "node": "Update needed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update needed?": {
+      "main": [
+        [
+          {
+            "node": "Rows to write",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log refresh",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rows to write": {
+      "main": [
+        [
+          {
+            "node": "Update Catalog",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Catalog": {
+      "main": [
+        [
+          {
+            "node": "Refresh summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Refresh summary": {
+      "main": [
+        [
+          {
+            "node": "Log refresh",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log refresh": {
+      "main": [
+        [
+          {
+            "node": "Tell program manager?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tell program manager?": {
+      "main": [
+        [
+          {
+            "node": "Program managers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Program managers": {
+      "main": [
+        [
+          {
+            "node": "Email to",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email to": {
+      "main": [
+        [
+          {
+            "node": "Email change summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "pinData": {}
+}

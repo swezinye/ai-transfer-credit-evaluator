@@ -1,0 +1,50 @@
+# n8n + Python task runner (external mode) + Caddy proxy + Cloudflare quick tunnel
+# 1) Install Docker Desktop   2) put this file and the Caddyfile in the same folder
+# 3) in that folder run:  docker compose up -d   4) open http://localhost:5678
+# Both n8n images MUST use the same version tag (N8N_VERSION below).
+# Internet -> cloudflared -> caddy (form only + security headers) -> n8n
+
+services:
+  n8n:
+    image: n8nio/n8n:${N8N_VERSION:-latest}
+    container_name: n8n-main
+    restart: unless-stopped
+    ports:
+      - "5678:5678"
+    environment:
+      - N8N_RUNNERS_MODE=external
+      - N8N_RUNNERS_BROKER_LISTEN_ADDRESS=0.0.0.0
+      - N8N_RUNNERS_AUTH_TOKEN=change-me-to-a-long-random-secret
+      - N8N_NATIVE_PYTHON_RUNNER=true
+      - GENERIC_TIMEZONE=America/New_York
+      - N8N_CONTENT_SECURITY_POLICY=default
+    volumes:
+      - n8n_data:/home/node/.n8n
+
+  task-runners:
+    image: n8nio/runners:${N8N_VERSION:-latest}
+    container_name: n8n-runners
+    restart: unless-stopped
+    environment:
+      - N8N_RUNNERS_TASK_BROKER_URI=http://n8n-main:5679
+      - N8N_RUNNERS_AUTH_TOKEN=change-me-to-a-long-random-secret
+    depends_on:
+      - n8n
+
+  caddy:
+    image: caddy:2
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+    depends_on:
+      - n8n
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    command: tunnel --no-autoupdate --url http://caddy:8080
+    depends_on:
+      - caddy
+
+volumes:
+  n8n_data:
+    external: true      # re-use the volume your current n8n container already uses
+    name: n8n_data      # <- change if Docker Desktop > Volumes shows a different name
